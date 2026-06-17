@@ -17,10 +17,49 @@ def store():
 
     data = request.json
 
+    # Edge Case 1: No data provided
+    if not data:
+        return jsonify({
+            "error": "No data provided"
+        })
+
+    # Edge Case 2: Missing fields
+    if (
+        "question" not in data or
+        "answer" not in data or
+        "score" not in data
+    ):
+        return jsonify({
+            "error": "Missing required fields"
+        })
+
     conn = sqlite3.connect("conversation_memory.db")
     cursor = conn.cursor()
 
-    # Check for duplicate question
+    # Edge Case 3: Table does not exist
+    try:
+        cursor.execute("""
+        SELECT name
+        FROM sqlite_master
+        WHERE type='table'
+        AND name='conversation_history'
+        """)
+
+        table = cursor.fetchone()
+
+        if not table:
+            conn.close()
+            return jsonify({
+                "error": "conversation_history table does not exist"
+            })
+
+    except sqlite3.Error:
+        conn.close()
+        return jsonify({
+            "error": "Database error"
+        })
+
+    # Edge Case 4: Duplicate question
     cursor.execute(
         "SELECT * FROM conversation_history WHERE question=?",
         (data["question"],)
@@ -30,9 +69,29 @@ def store():
 
     if existing:
         conn.close()
-        return jsonify({"message": "Question already exists"})
+        return jsonify({
+            "message": "Question already exists"
+        })
 
-    # Insert new record
+    # Edge Case 5: Memory size limit
+    cursor.execute(
+        "SELECT COUNT(*) FROM conversation_history"
+    )
+
+    count = cursor.fetchone()[0]
+
+    MAX_HISTORY = 100
+
+    if count >= MAX_HISTORY:
+        cursor.execute("""
+        DELETE FROM conversation_history
+        WHERE id = (
+            SELECT MIN(id)
+            FROM conversation_history
+        )
+        """)
+
+    # Insert record
     cursor.execute("""
     INSERT INTO conversation_history
     (question, answer, score)
@@ -47,7 +106,9 @@ def store():
     conn.commit()
     conn.close()
 
-    return jsonify({"message": "Stored Successfully"})
+    return jsonify({
+        "message": "Stored Successfully"
+    })
 
 
 # View History
@@ -57,13 +118,22 @@ def history():
     conn = sqlite3.connect("conversation_memory.db")
     cursor = conn.cursor()
 
-    cursor.execute("""
-    SELECT * FROM conversation_history
-    ORDER BY id DESC
-    LIMIT 10
-    """)
+    try:
+        cursor.execute("""
+        SELECT * FROM conversation_history
+        ORDER BY id DESC
+        LIMIT 10
+        """)
 
-    rows = cursor.fetchall()
+        rows = cursor.fetchall()
+
+    except sqlite3.OperationalError:
+
+        conn.close()
+
+        return jsonify({
+            "error": "conversation_history table does not exist"
+        })
 
     history = []
 
@@ -77,7 +147,9 @@ def history():
 
     conn.close()
 
-    return jsonify({"history": history})
+    return jsonify({
+        "history": history
+    })
 
 
 # Search Conversation
@@ -87,12 +159,22 @@ def search(question):
     conn = sqlite3.connect("conversation_memory.db")
     cursor = conn.cursor()
 
-    cursor.execute(
-        "SELECT * FROM conversation_history WHERE question LIKE ?",
-        ('%' + question + '%',)
-    )
+    try:
 
-    rows = cursor.fetchall()
+        cursor.execute(
+            "SELECT * FROM conversation_history WHERE question LIKE ?",
+            ('%' + question + '%',)
+        )
+
+        rows = cursor.fetchall()
+
+    except sqlite3.OperationalError:
+
+        conn.close()
+
+        return jsonify({
+            "error": "conversation_history table does not exist"
+        })
 
     results = []
 
@@ -105,6 +187,11 @@ def search(question):
         })
 
     conn.close()
+
+    if len(results) == 0:
+        return jsonify({
+            "message": "No matching records found"
+        })
 
     return jsonify(results)
 
